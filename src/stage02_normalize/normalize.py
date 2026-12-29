@@ -269,6 +269,20 @@ def correct_time_range(
     return scenario
 
 
+RETRY_TEMPERATURES: tuple[float, ...] = (0.0, 0.3, 0.5)
+
+
+def _retry_temperature(base_temperature: float, attempt: int) -> float:
+    """``temperature == 0`` 일 때만 재시도에서 점진적으로 올린다(``limitations.md`` 3-9).
+
+    사용자가 명시적으로 0보다 큰 값을 줬으면 그 값을 존중한다.
+    """
+    if base_temperature != 0.0:
+        return base_temperature
+    idx = min(max(0, attempt - 1), len(RETRY_TEMPERATURES) - 1)
+    return RETRY_TEMPERATURES[idx]
+
+
 def normalize(
     input_doc: dict[str, Any],
     client: NormalizeClient,
@@ -281,58 +295,49 @@ def normalize(
     generator = io.make_generator("normalize.py", client.name)
     raw, evidence = input_doc["raw"], input_doc.get("evidence", {})
     feedback: str | None = None
+    backend = getattr(client, "backend", None)
+    base_temp = getattr(backend, "temperature", None)
 
-    for attempt in range(1, max_attempts + 1):
-        try:
-            body = client.propose_scenario(raw, evidence, feedback)
-            scenario = build_scenario(body, case_id, generator)
-            schema.validate(scenario, "scenario")
-            check_attack_ids(scenario)
-            # **받아들이기로 한 응답에만** 센다. 검증 전에 부르면 재시도로
-            # 버려질 응답의 커버리지가 errors.jsonl 에 남아, 나중에 "얼마나
-            # 자주 놓치는가"를 셀 때 분모가 실행 수가 아니라 시도 수가 된다.
-            #
-            # **근거 검사가 먼저다.** 여기서 기법이 빠지면 그 기법이 인용
-            # 했던 구간을 뒤이은 커버리지 검사가 ``unmapped_text`` 로 집는다.
-            # 순서를 뒤집으면 떨어진 축이 아무 데도 안 남는다.
-            scenario = enforce_grounding(scenario, raw, log)
-            scenario = record_coverage(scenario, raw, log)
-            scenario = correct_time_range(scenario, raw, log, evidence.get("root"))
-            # 우리가 넣은 값도 같은 관문을 지난다.
-            schema.validate(scenario, "scenario")
-            return scenario
+    try:
+        for attempt in range(1, max_attempts + 1):
+            if isinstance(base_temp, (int, float)):
+                backend.temperature = _retry_temperature(float(base_temp), attempt)
+            try:
+                body = client.propose_scenario(raw, evidence, feedback)
+                scenario = build_scenario(body, case_id, generator)
+                schema.validate(scenario, "scenario")
+                check_attack_ids(scenario)
+                scenario = enforce_grounding(scenario, raw, log)
+                scenario = record_coverage(scenario, raw, log)
+                scenario = correct_time_range(scenario, raw, log, evidence.get("root"))
+                schema.validate(scenario, "scenario")
+                return scenario
 
-        except llm.MalformedOutput as e:
-            detail: dict[str, Any] = {"message": str(e)}
-            saved = dump_raw(log, attempt, client.last_raw)
-            if saved:
-                detail["raw"] = saved
-            log.record(STAGE, "malformed_output", detail, action="retry", attempt=attempt)
-            feedback = f"응답에서 JSON을 찾지 못했습니다: {e}"
+            except llm.MalformedOutput as e:
+                detail: dict[str, Any] = {"message": str(e)}
+                saved = dump_raw(log, attempt, client.last_raw)
+                if saved:
+                    detail["raw"] = saved
+                log.record(STAGE, "malformed_output", detail, action="retry", attempt=attempt)
+                feedback = f"응답에서 JSON을 찾지 못했습니다: {e}"
 
-        except llm.LLMTimeout as e:
-            # 시간 초과는 응답 자체가 없다. last_raw 는 이전 시도의 것이므로
-            # 떨구면 이번 실패의 원문으로 오해된다.
-            log.record(STAGE, "timeout", {"message": str(e)}, action="retry", attempt=attempt)
-            feedback = None
+            except llm.LLMTimeout as e:
+                log.record(STAGE, "timeout", {"message": str(e)}, action="retry", attempt=attempt)
+                feedback = None
 
-        except llm.LLMError as e:
-            # 타임아웃이 아닌 호출 실패는 **재시도해도 같은 결과다** — 모델명
-            # 오타, 서버 미기동, 잘못된 호스트. 세 번 반복하며 시간만 쓴다.
-            #
-            # 예전에는 이 예외를 아무도 잡지 않아 파이썬 트레이스백이 그대로
-            # 올라왔다. 멈추기는 했지만 errors.jsonl 에 남지 않아 07단계가
-            # 볼 수 없었고, "폴백을 만들지 않는다 — 실패는 errors.jsonl 에
-            # 기록하고 사유를 출력하며 중단한다"는 규약 밖이었다.
-            log.abort(STAGE, "llm_error", {"message": str(e)})
+            except llm.LLMError as e:
+                log.abort(STAGE, "llm_error", {"message": str(e)})
 
-        except schema.SchemaViolation as violation:
-            detail = violation.as_detail()
-            saved = dump_raw(log, attempt, client.last_raw)
-            if saved:
-                detail["raw"] = saved
-            log.record(STAGE, "schema_violation", detail, action="retry", attempt=attempt)
-            feedback = f"{violation.field}: {violation.message}"
+            except schema.SchemaViolation as violation:
+                detail = violation.as_detail()
+                saved = dump_raw(log, attempt, client.last_raw)
+                if saved:
+                    detail["raw"] = saved
+                log.record(STAGE, "schema_violation", detail, action="retry", attempt=attempt)
+                feedback = f"{violation.field}: {violation.message}"
+    finally:
+        if isinstance(base_temp, (int, float)):
+            backend.temperature = base_temp
 
     log.abort(
         STAGE,

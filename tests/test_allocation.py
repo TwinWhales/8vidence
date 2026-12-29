@@ -1698,3 +1698,62 @@ def test_select_diverse_limits_repetitive_records_and_preserves_variety():
     assert [r for r in refs_12 if "NET" in r] == ["SYSMON#NET0", "SYSMON#NET1", "SYSMON#NET2", "SYSMON#NET3"]
 
 
+def test_chunk_records_splits_dense_must_review_by_output_budget():
+    cap = allocation.max_must_review_per_chunk(allocation.RESERVE_SELECTION_TOKENS)
+    assert cap == 39
+
+    records = [
+        {
+            "ref": f"SYSMON#{i}",
+            "artifact": "evtx:Sysmon",
+            "flags": [],
+            "must_review": True,
+            "fields": {"v": "x"},
+        }
+        for i in range(50)
+    ]
+    # 입력 글자 예산이 아주 넉넉해도 출력 예산 상한에서 선제 분할되어야 한다.
+    chunks = allocation.chunk_records(
+        records,
+        1_000_000,
+        reserve_output_tokens=allocation.RESERVE_SELECTION_TOKENS,
+    )
+    assert [len(c) for c in chunks] == [39, 11]
+    assert [r["ref"] for c in chunks for r in c] == [r["ref"] for r in records]
+
+
+def test_chunk_records_does_not_split_ordinary_records_for_output_budget():
+    records = [
+        {"ref": f"SYSMON#{i}", "artifact": "evtx:Sysmon", "flags": [], "fields": {"v": "x"}}
+        for i in range(50)
+    ]
+    chunks = allocation.chunk_records(
+        records,
+        1_000_000,
+        reserve_output_tokens=allocation.RESERVE_SELECTION_TOKENS,
+    )
+    assert len(chunks) == 1
+
+
+def test_chunk_records_splits_oversized_must_review_packet():
+    records = [
+        {
+            "ref": f"SYSMON#{i}",
+            "artifact": "evtx:Sysmon",
+            "packet_id": "PKT-1",
+            "must_review": True,
+            "flags": [],
+            "fields": {"v": "x"},
+        }
+        for i in range(45)
+    ]
+    chunks = allocation.chunk_records(
+        records,
+        1_000_000,
+        reserve_output_tokens=allocation.RESERVE_SELECTION_TOKENS,
+    )
+    assert [len(c) for c in chunks] == [39, 6]
+    assert all(r["packet_id"] == "PKT-1" for c in chunks for r in c)
+
+
+

@@ -84,6 +84,8 @@ __all__ = [
     "CHARS_PER_TOKEN",
     "MAX_LIST_ITEMS",
     "MAX_IDENTICAL_RECORDS",
+    "ESTIMATED_DISPOSITION_TOKENS",
+    "ESTIMATED_SELECTION_BASE_TOKENS",
     "RESERVE_FINDINGS_TOKENS",
     "RESERVE_SELECTION_TOKENS",
     "PRIORITY_WEIGHT",
@@ -178,6 +180,16 @@ RESERVE_FINDINGS_TOKENS = 4096
 #: 방향이라(응답도 짧아지고 자리도 넓어진다) 이 자리에서는 상충이 아니다.
 #: 커버리지는 `--max-chunks` 가 지킨다.
 RESERVE_SELECTION_TOKENS = 3072
+
+#: ``signal_dispositions`` 한 건당 예상 출력 토큰(보수적 상한).
+#: ``work-CLAUDE.md`` 기준 처분당 약 40~60토큰이므로 60을 쓴다.
+ESTIMATED_DISPOSITION_TOKENS = 60
+
+#: 선별 응답(Map)에서 ``selections[]`` 와 JSON 외피가 차지하는 기본 여유분.
+#: ``RESERVE_SELECTION_TOKENS = 3,072`` 기준 ``must_review`` 상한이
+#: ``(3072 - 720) // 60 = 39`` 건으로 잡혀, 41건에서 잘렸던 실측(``K2L4-KIOSK``)
+#: 직전 구간에서 선제 분할된다.
+ESTIMATED_SELECTION_BASE_TOKENS = 720
 
 #: 프롬프트에 실을 때 ``fields`` 안의 목록을 몇 개까지 남길 것인가
 #: (``for_prompt`` 참조). ``None`` 이면 안 자른다.
@@ -454,16 +466,29 @@ def char_budget(
     return max(0, int(for_prompt) - overhead_chars)
 
 
+def max_must_review_per_chunk(reserve_output_tokens: int) -> int:
+    """출력 예약 토큰 안에 안전하게 들어가는 ``must_review`` 최대 건수."""
+    available = max(0, reserve_output_tokens - ESTIMATED_SELECTION_BASE_TOKENS)
+    return max(1, available // ESTIMATED_DISPOSITION_TOKENS)
+
+
 def chunk_records(
     records: list[dict[str, Any]],
     char_budget: int,
     max_list_items: "int | None" = MAX_LIST_ITEMS,
     drop: "frozenset[str] | None" = None,
+    *,
+    reserve_output_tokens: "int | None" = None,
 ) -> list[list[dict[str, Any]]]:
     """레코드를 한 질의에 들어갈 크기로 자른다. **시간순을 지킨다.**
 
     예산 안에 다 들어가면 조각이 하나다. 부르는 쪽이 조각 수만 보고 단일
     질의인지 분할인지 가릴 수 있다.
+
+    ``reserve_output_tokens`` 를 주면 입력 글자 수뿐 아니라 **조각 안의
+    ``must_review`` 레코드 수 × 예상 처분 토큰**도 함께 감시한다.
+    ``must_review`` 가 한 조각에 몰려 응답의 ``signal_dispositions`` 가
+    출력 토큰 상한에서 잘리는 것을 막기 위해서다(``limitations.md`` 3-2).
 
     **왜 아티팩트가 아니라 시간으로 자르나.** 원래 설계안은 아티팩트별로
     묶는 것이었다. 그러면 한 조각 안에 한 아티팩트만 있어 **교차 아티팩트
@@ -481,10 +506,16 @@ def chunk_records(
     """
     if not records:
         return []
-    if char_budget <= 0:
+    if char_budget <= 0 and reserve_output_tokens is None:
         # 예산을 모르면 자르지 않는다. "한 건도 못 들어간다"는 판정은
         # allocate_records 가 이미 했고, 여기서 또 하면 사유가 둘이 된다.
         return [list(records)]
+
+    max_must = (
+        max_must_review_per_chunk(reserve_output_tokens)
+        if reserve_output_tokens is not None
+        else None
+    )
 
     # Treat a packet as one packing unit when it fits. Packet members may be
     # separated in the time-sorted stream by unrelated records; pulling them
@@ -507,25 +538,41 @@ def chunk_records(
     chunks: list[list[dict[str, Any]]] = []
     current: list[dict[str, Any]] = []
     used = 0
+    used_must = 0
+
+    def _would_overflow(add_chars: int, add_must: int) -> bool:
+        if not current:
+            return False
+        if char_budget > 0 and used + add_chars > char_budget:
+            return True
+        if max_must is not None and used_must + add_must > max_must:
+            return True
+        return False
 
     for unit in units:
         unit_size = sum(record_chars(record, max_list_items, drop=drop) for record in unit)
-        if unit_size <= char_budget:
-            if current and used + unit_size > char_budget:
+        unit_must = sum(1 for record in unit if record.get("must_review"))
+        fits_char = char_budget <= 0 or unit_size <= char_budget
+        fits_must = max_must is None or unit_must <= max_must
+        if fits_char and fits_must:
+            if _would_overflow(unit_size, unit_must):
                 chunks.append(current)
-                current, used = [], 0
+                current, used, used_must = [], 0, 0
             current.extend(unit)
             used += unit_size
+            used_must += unit_must
             continue
         # Oversized packets retain packet_id on every fragment so Reduce can
         # reunite their Map outputs; individual records are never truncated.
         for record in unit:
             size = record_chars(record, max_list_items, drop=drop)
-            if current and used + size > char_budget:
+            must = 1 if record.get("must_review") else 0
+            if _would_overflow(size, must):
                 chunks.append(current)
-                current, used = [], 0
+                current, used, used_must = [], 0, 0
             current.append(record)
             used += size
+            used_must += must
 
     if current:
         chunks.append(current)

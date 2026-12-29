@@ -503,3 +503,37 @@ def test_the_selection_severity_matches_the_frozen_vocabulary():
     frozen = schema.load_schema("findings")
     allowed = frozen["properties"]["findings"]["items"]["properties"]["severity"]["enum"]
     assert _branches()[0]["properties"]["severity"]["enum"] == allowed
+
+
+def test_spawned_assertion_is_only_allowed_with_child_refs_via_oneof():
+    """Ollama 0.40.26 실측: if/then 은 무시되고 oneOf 는 강제된다."""
+    without_children = {
+        "ref": "SYSMON#1",
+        "artifact": "evtx:Sysmon",
+        "event_id": 1,
+        "fields": {"Image": "cmd.exe", "ParentImage": "explorer.exe"},
+        "flags": ["shell_spawned"],
+    }
+    with_children = {
+        "ref": "SYSMON#2",
+        "artifact": "evtx:Sysmon",
+        "event_id": 1,
+        "fields": {"Image": "cmd.exe", "ParentImage": "explorer.exe"},
+        "incident_context": {"child_refs": ["SYSMON#3"]},
+        "flags": ["shell_spawned"],
+    }
+
+    b_without = _branches(_selection(records=[without_children]))[0]
+    item_without = b_without["properties"]["assertions"]["items"]
+    assert "spawned" not in item_without["properties"]["predicate"]["enum"]
+
+    b_with = _branches(_selection(records=[with_children]))[0]
+    item_with = b_with["properties"]["assertions"]["items"]
+    assert "oneOf" in item_with
+    assert len(item_with["oneOf"]) == 2
+    other_branch, spawned_branch = item_with["oneOf"]
+    assert "spawned" not in other_branch["properties"]["predicate"]["enum"]
+    assert spawned_branch["properties"]["predicate"] == {"const": "spawned"}
+    assert spawned_branch["properties"]["subject"]["properties"]["field"] == {
+        "const": "incident_context.child_refs"
+    }

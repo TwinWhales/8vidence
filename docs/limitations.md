@@ -115,7 +115,7 @@
 
 - **잔존 한계 ① — 증거 증가에 따른 서사(`incident_story`) 스킵**: 2차 루프백으로 `must_review` 레코드가 과밀해지면, 모든 `must_review` 인용을 강제하는 `connection_schema`(`allOf`/`contains`)를 로컬 LLM이 3회 재시도 안에 충족하지 못해 서사 작성이 스킵됩니다(소견 건수는 늘어나지만 보고서 첫머리의 사건 개요 서사가 빠짐).
 - **잔존 한계 ② — 05단계 기법 오배정(라벨 스왑)**: 모델이 행위를 정확히 잡고도 잘못된 기법 라벨을 붙여 06단계 `technique_unsupported`로 기각되는 경우가 남습니다.
-  - 열거형을 매핑 테이블 전체(2026-09-10 측정 당시 41개, 현재 Windows 매핑 48개)로 넓힌 뒤 `T1091 ← evtx:Sysmon` 같은 "라벨 부재형 기각"은 크게 줄었고, 남은 것은 `schtasks.exe`를 `T1547.001`로 붙이는 등의 **진짜 오배정**입니다. 다만 `T1053.005` 매핑의 `artifacts:`에 `evtx:Sysmon`이 없어 옳게 붙여도 기각되는 자리는 `benchmark/rejections.yaml` 판정 대상으로 남아 있습니다.
+  - 열거형을 매핑 테이블 전체(2026-09-10 측정 당시 41개, 현재 Windows 매핑 48개)로 넓힌 뒤 `T1091 ← evtx:Sysmon` 같은 "라벨 부재형 기각"은 크게 줄었고, 남은 것은 `schtasks.exe`를 `T1547.001`로 붙이는 등의 **진짜 오배정**입니다. (`T1053.005` 매핑의 `evtx:Sysmon` 누락은 이미 반영되었고, 근거는 `benchmark/rejections.yaml`에 기록됨.)
   - 실행 간 소견 건수 편차(예: 19건 vs 10건)가 크므로 1회 실행 수치로 설정을 비교하지 않습니다.
 - **잔존 한계 ③ — LLM 연산 부하 및 실행 시간 증가**: `--reuse-from`으로 파싱 비용은 줄였지만, 전체 실행 시간의 80% 이상이 05단계 추론에 집중되어 루프백 시 약 2배(실측 215초 → 495초) 걸립니다. 모든 단말에 무조건 켜기보다 Opt-in으로 운용합니다.
 
@@ -128,18 +128,17 @@
 
 ### 3-2. 05단계 레코드 배분과 대표 건수 제한
 - 기본 좌석 상한은 `DEFAULT_LIMIT = 60`건이고 출력 예약은 `RESERVE_SELECTION_TOKENS = 3,072`, `RESERVE_FINDINGS_TOKENS = 4,096`입니다.
-- `must_review` 보장 레인은 좌석 상한을 면제받지만, 동일 attention 시그널은 `mappings/_attention_signals.yaml`의 `max_representatives`(규칙별 3~5건)로 대표 건수가 제한되므로 반복 공격 변종이 서사에서 축약될 수 있습니다.
-- 또한 한 조각에 `must_review` 레코드가 과밀하게 몰리면 출력 토큰 예산 초과로 응답이 잘릴 위험이 남아 있습니다.
+- `must_review` 과밀 시 출력 토큰 잘림을 막는 동적 청크 분할(`max_must_review_per_chunk`, 기본 39건)은 반영되었습니다([limitations-log.md](limitations-log.md) 참조).
+- 다만 동일 attention 시그널은 `mappings/_attention_signals.yaml`의 `max_representatives`(규칙별 3~5건)로 대표 건수가 제한되므로 반복 공격 변종이 서사에서 축약될 수 있습니다.
 
 ### 3-2-0. 데이터셋이 하나뿐이라 과적합을 **잴 수 없다**
 - `benchmark/datasets/`에 케이스가 `C-001-webshell` 하나뿐이며, 그조차 `evidence.root`(`/mnt/evidence/WEB01`)가 저장소에 없습니다(`evaluate.py`가 종단 재현율 0.0%를 내는 이유).
 - 따라서 flags·매핑·배분 변경은 사실상 같은 키오스크 랩 하나에만 검증돼 있어, 이름에 기대는 규칙과 구조에 기대는 규칙을 가리기 어렵습니다.
 - 가장 싼 해소책은 같은 시나리오를 도구·포트·경로만 바꿔 한 번 더 수집하는 변형 수집 한 벌입니다.
 
-### 3-2-1. 술어와 필드 타입이 어긋난 assertion 은 `spawned` 에 남아 있다
-- `same_hash`는 Map 술어 목록에서 제거했지만([limitations-log.md](limitations-log.md) 참조), `spawned`는 유효한 형태(`incident_context.child_refs`)가 있어 뺄 수 없습니다.
-- 모델이 `fields.ParentImage` 같은 경로 문자열을 ref 목록 자리에 넣으면 06단계가 기각하고, "부분 통과 없음" 규칙에 따라 소견 전체가 사라집니다.
-- 막으려면 `if`/`then` 조건부 스키마가 필요한데, Ollama 문법 변환 안정성이 검증되지 않았습니다.
+### 3-2-1. `spawned` assertion 좁히기 (Map 경로 해결, Reduce/일반화 잔존)
+- Ollama `0.40.26` 실측에서 `if`/`then` 조건부 스키마는 조용히 무시되었으나 `oneOf` 분기는 엄격히 강제되었습니다([limitations-log.md](limitations-log.md) 참조).
+- Map `selection_schema()`에서는 `oneOf`로 `spawned`를 `incident_context.child_refs`가 있는 레코드·필드로만 좁혔습니다. 다른 술어의 필드 타입 교차 조합 검증은 아직 남아 있습니다.
 
 ### 3-2-2. 사건 밀도 밴드가 이름 없는 조사에서 꺼져 있다
 - `allocation._rank`의 `burst_band`는 02단계 `entities`가 이름을 댄 프로세스 앵커에 의존하므로, 파일명을 언급하지 않는 짧은 질문에서는 `incident_anchors`가 비어 사실상 꺼진 상태입니다.
@@ -167,8 +166,9 @@
 ### 3-8. 매핑의 `priority`·`severity`는 사람이 채운다
 - 자동 규칙이나 모델 출력에서 유도되지 않는 도메인 판단값이므로 분석가가 직접 작성·검토해야 합니다. 자동 대조 도구가 없어 실물 아티팩트 확인이 필요합니다.
 
-### 3-9. `temperature 0`에서 재시도가 무의미하다
-- 피드백을 되먹여 재시도해도 결정론적 출력이라 같은 오답을 반복합니다(실측: 존재하지 않는 `T1200.001`을 5회 연속 출력, `--temperature 0.4`에서 2회차 통과). 재현성과 재시도 효과의 상충을 사용자가 온도로 선택해야 합니다.
+### 3-9. `temperature 0`에서의 재시도 반복 (02·05 Map 보완 완료)
+- `normalize()`와 `_select_chunk()`는 기본값이 `temperature == 0.0`일 때만 재시도 회차에서 온도를 점진적으로 올립니다(`0.0 → 0.3 → 0.5`, 종료 시 원복, [limitations-log.md](limitations-log.md) 참조).
+- 사용자가 0보다 큰 온도를 명시하면 그 값을 그대로 존중하며, 05단계 레거시 `interpret()`·`connect` 경로에는 아직 미적용 상태입니다.
 
 ---
 

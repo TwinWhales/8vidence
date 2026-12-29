@@ -627,55 +627,56 @@ def _select_chunk(
     """
     feedback: str | None = None
     where = f"조각 {index}/{total}" if total > 1 else "선별"
+    backend = getattr(client, "backend", None)
+    base_temp = getattr(backend, "temperature", None)
 
-    for attempt in range(1, max_attempts + 1):
-        try:
-            picked = client.propose_selection(scenario, chunk, feedback)
-            if queries is not None:
-                suffix = f"chunk{index}of{total}" if total > 1 else "all"
-                queries.record(
-                    client,
-                    f"selection_{suffix}",
-                    note=f"시도 {attempt}, 고른 것 {len(picked)}건",
-                    refs=[r["ref"] for r in chunk],
+    try:
+        for attempt in range(1, max_attempts + 1):
+            if isinstance(base_temp, (int, float)):
+                idx = min(attempt - 1, 2)
+                backend.temperature = (0.0, 0.3, 0.5)[idx] if base_temp == 0.0 else base_temp
+            try:
+                picked = client.propose_selection(scenario, chunk, feedback)
+                if queries is not None:
+                    suffix = f"chunk{index}of{total}" if total > 1 else "all"
+                    queries.record(
+                        client,
+                        f"selection_{suffix}",
+                        note=f"시도 {attempt}, 고른 것 {len(picked)}건",
+                        refs=[r["ref"] for r in chunk],
+                    )
+                assembly.validate_selection(picked, {r["ref"]: r for r in chunk})
+                if dispositions is not None:
+                    dispositions.update(client.last_signal_dispositions)
+                return picked
+
+            except assembly.SelectionError as e:
+                detail: dict[str, Any] = {"message": f"{where}: {e}"}
+                saved = dump_raw(log, attempt, client.last_raw)
+                if saved:
+                    detail["raw"] = saved
+                log.record(STAGE, "claim_validation", detail, action="retry", attempt=attempt)
+                feedback = f"이전 응답을 고쳐야 합니다.\n{e}\n{e.guidance}".rstrip()
+
+            except llm.MalformedOutput as e:
+                detail = {"message": f"{where}: {e}"}
+                saved = dump_raw(log, attempt, client.last_raw)
+                if saved:
+                    detail["raw"] = saved
+                log.record(STAGE, "malformed_output", detail, action="retry", attempt=attempt)
+                feedback = f"응답에서 JSON을 찾지 못했습니다: {e}"
+
+            except llm.LLMTimeout as e:
+                log.record(
+                    STAGE, "timeout", {"message": f"{where}: {e}"}, action="retry", attempt=attempt
                 )
-            # **여기서 검사한다.** 조립까지 미루면 어느 조각이 틀렸는지 알 수
-            # 없어 전부 다시 돌게 된다.
-            assembly.validate_selection(picked, {r["ref"]: r for r in chunk})
-            if dispositions is not None:
-                dispositions.update(client.last_signal_dispositions)
-            return picked
+                feedback = None
 
-        except assembly.SelectionError as e:
-            detail: dict[str, Any] = {"message": f"{where}: {e}"}
-            saved = dump_raw(log, attempt, client.last_raw)
-            if saved:
-                detail["raw"] = saved
-            log.record(STAGE, "claim_validation", detail, action="retry", attempt=attempt)
-            # **무엇을 고쳐야 하는지는 사유마다 다르다.** 한 문장으로 못박으면
-            # 사유가 늘어날 때마다 엉뚱한 곳을 고치라고 말하게 된다 — 문장이
-            # 무내용인 것에 "필드 이름을 확인하라"고 하면 모델은 문장을 그대로
-            # 두고 필드만 만진다. 그래서 예외가 자기 안내문을 들고 온다.
-            feedback = f"이전 응답을 고쳐야 합니다.\n{e}\n{e.guidance}".rstrip()
-
-        except llm.MalformedOutput as e:
-            detail = {"message": f"{where}: {e}"}
-            saved = dump_raw(log, attempt, client.last_raw)
-            if saved:
-                detail["raw"] = saved
-            log.record(STAGE, "malformed_output", detail, action="retry", attempt=attempt)
-            feedback = f"응답에서 JSON을 찾지 못했습니다: {e}"
-
-        except llm.LLMTimeout as e:
-            log.record(
-                STAGE, "timeout", {"message": f"{where}: {e}"}, action="retry", attempt=attempt
-            )
-            feedback = None
-
-        except llm.LLMError as e:
-            # 02단계와 같은 이유로 재시도하지 않는다 — 모델명 오타·서버
-            # 미기동은 세 번 불러도 같은 답이다.
-            log.abort(STAGE, "llm_error", {"message": f"{where}: {e}"})
+            except llm.LLMError as e:
+                log.abort(STAGE, "llm_error", {"message": f"{where}: {e}"})
+    finally:
+        if isinstance(base_temp, (int, float)):
+            backend.temperature = base_temp
 
     log.abort(
         STAGE,
@@ -815,7 +816,15 @@ def interpret_assembled(
     by_ref = {record["ref"]: record for record in records}
     input_refs = list(by_ref)
 
-    chunks = allocation.chunk_records(records, char_budget) if char_budget else [records]
+    chunks = (
+        allocation.chunk_records(
+            records,
+            char_budget,
+            reserve_output_tokens=allocation.RESERVE_SELECTION_TOKENS,
+        )
+        if char_budget
+        else [records]
+    )
     picked: list[dict[str, Any]] = []
     dispositions: dict[str, Any] = {}
     for index, chunk in enumerate(chunks, 1):
@@ -1596,7 +1605,12 @@ def main(
     # 큰 조각**이다 — 창을 넘는지는 조각 단위로 결정된다.
     largest_chunk_chars = budget.used_chars
     if assembled and budget_chars > 0:
-        chunks = allocation.chunk_records(records, budget_chars, max_list_items)
+        chunks = allocation.chunk_records(
+            records,
+            budget_chars,
+            max_list_items,
+            reserve_output_tokens=allocation.RESERVE_SELECTION_TOKENS,
+        )
         largest_chunk_chars = max(
             (sum(allocation.record_chars(r, max_list_items) for r in chunk) for chunk in chunks),
             default=0,
