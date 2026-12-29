@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="/static/css/errors.css">
     <link rel="stylesheet" href="/static/css/report.css">
     <link rel="stylesheet" href="/static/css/evidence.css">
+    <link rel="stylesheet" href="/static/css/workspace.css">
 </head>
 
 <body>
@@ -18,31 +19,28 @@
 <header class="topbar">
 
     <div class="brand">
-
         <img
             src="/static/images/logo.png"
             alt="8vidence Logo"
             class="brand-logo"
         >
-
         <div class="brand-text">
-
-            <div class="brand-title">
-                8vidence
-            </div>
-
-            <div class="brand-subtitle">
-                Evidence-driven DFIR Triage
-            </div>
-
+            <div class="brand-title">8vidence</div>
+            <div class="brand-subtitle">Evidence-driven DFIR Triage</div>
         </div>
-
     </div>
 
-
-    <div class="server-status">
-        <span class="status-dot"></span>
-        로컬 서버
+    <div class="topbar-right">
+        <div class="case-switcher">
+            <select id="case-list-select" aria-label="Case 목록">
+                <option value="">Case 선택...</option>
+            </select>
+            <button id="refresh-cases-btn" type="button" class="icon-button" title="Case 목록 새로고침">↻</button>
+        </div>
+        <div class="server-status">
+            <span class="status-dot"></span>
+            <span id="runtime-label">로컬 서버</span>
+        </div>
     </div>
 
 </header>
@@ -57,128 +55,98 @@
     <section class="panel">
 
         <div class="panel-header">
-
             <div>
-
                 <h2>새 분석</h2>
-
-                <p>
-                    침해사고 정보와 분석할 증거를 입력합니다.
-                </p>
-
+                <p>침해사고 정보와 분석할 증거를 입력합니다.</p>
             </div>
-
         </div>
-
 
         <div class="form-grid">
-
             <div class="form-group">
-
-                <label for="case-id">
-                    Case ID
-                </label>
-
-                <input
-                    id="case-id"
-                    type="text"
-                    placeholder="예: KIOSK-2026-001"
-                >
-
+                <label for="case-id">Case ID</label>
+                <input id="case-id" type="text" placeholder="예: KIOSK-2026-001">
             </div>
 
-
             <div class="form-group">
-
-                <label for="model">
-                    분석 모델
-                </label>
-
+                <label for="model">분석 모델 (Ollama)</label>
                 <select id="model">
-
-                    <option value="qwen2.5:7b">
-                        qwen2.5:7b
-                    </option>
-
+                    <option value="qwen2.5:7b">qwen2.5:7b</option>
                 </select>
-
             </div>
-
         </div>
 
-
         <div class="form-group">
-
-            <label for="incident">
-                사고 내용
-            </label>
-
+            <label for="incident">사고 내용</label>
             <textarea
                 id="incident"
-                rows="5"
+                rows="4"
                 placeholder="예: 키오스크 단말기에 비인가 USB가 삽입된 후 수상한 서비스가 실행된 정황이 발견되었습니다."
             ></textarea>
-
         </div>
-
 
         <div class="form-group">
-
-            <label for="evidence">
-                증거 경로
-            </label>
-
+            <label for="evidence">증거 경로</label>
             <div class="evidence-row">
-
-                <input
-                    id="evidence"
-                    type="text"
-                    placeholder="C:\evidence\KAPE_Results\...\C"
-                >
-
+                <input id="evidence" type="text" placeholder="C:\evidence\KAPE_Results\...\C">
                 <div class="evidence-actions">
-
-                    <button
-                        id="browse-button"
-                        type="button"
-                        class="secondary-button"
-                    >
-                        폴더 선택
-                    </button>
-
-                    <button
-                        id="browse-image-button"
-                        type="button"
-                        class="secondary-button"
-                    >
-                        디스크 이미지
-                    </button>
-
+                    <button id="browse-button" type="button" class="secondary-button">폴더 선택</button>
+                    <button id="browse-image-button" type="button" class="secondary-button">디스크 이미지</button>
                 </div>
-
             </div>
-
         </div>
 
+        <details class="advanced-options">
+            <summary>고급 실행 옵션 (live_check.py 단일 경로 · 프로필 / 루프백 / 강제 아티팩트)</summary>
+            <div class="advanced-grid">
+                <div class="form-group">
+                    <label for="opt-profile">실행 프로필</label>
+                    <select id="opt-profile">
+                        <option value="cli_default">표준 (CLI 기본 · limit 60)</option>
+                        <option value="fast">빠른 분석 (limit 20 · ctx 8K)</option>
+                        <option value="deep_loop">심층 루프백 (--loop)</option>
+                        <option value="legacy_model">단일 질의 (mode=model · ctx 32K)</option>
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label for="opt-mode">05단계 모드</label>
+                    <select id="opt-mode">
+                        <option value="assemble">assemble (조립 · 기본)</option>
+                        <option value="model">model (직접 생성)</option>
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label for="opt-limit">레코드 한도 (--limit)</label>
+                    <input id="opt-limit" type="number" min="1" max="500" value="60">
+                </div>
+
+                <div class="form-group">
+                    <label for="opt-num-ctx">컨텍스트 창 (--num-ctx)</label>
+                    <input id="opt-num-ctx" type="number" min="2048" max="131072" step="1024" value="16384">
+                </div>
+
+                <div class="form-group">
+                    <label for="opt-max-chunks">분할 상한 (--max-chunks)</label>
+                    <input id="opt-max-chunks" type="number" min="1" max="32" value="8">
+                </div>
+
+                <div class="form-group">
+                    <label for="opt-artifacts">강제 아티팩트 (--artifacts)</label>
+                    <input id="opt-artifacts" type="text" placeholder="예: $MFT prefetch evtx">
+                </div>
+
+                <label class="checkbox-row">
+                    <input id="opt-loop" type="checkbox">
+                    <span>2차 자율 루프백 (--loop)</span>
+                </label>
+            </div>
+        </details>
 
         <div class="action-row">
-
-            <button
-                id="start-button"
-                type="button"
-                class="primary-button"
-            >
-                분석 시작
-            </button>
-
-            <button
-                id="load-case-button"
-                type="button"
-                class="secondary-button"
-            >
-                기존 Case 불러오기
-            </button>
-
+            <button id="start-button" type="button" class="primary-button">분석 시작</button>
+            <button id="stop-button" type="button" class="danger-button" disabled>분석 중지</button>
+            <button id="load-case-button" type="button" class="secondary-button">Case ID 불러오기</button>
         </div>
 
     </section>
@@ -188,49 +156,22 @@
          NTFS Volume 선택
     ========================================================= -->
 
-    <section
-        id="volume-panel"
-        class="panel"
-        hidden
-    >
-
+    <section id="volume-panel" class="panel" hidden>
         <div class="panel-header">
-
             <div>
-
                 <h2>NTFS 볼륨 선택</h2>
-
-                <p>
-                    디스크 이미지에서 여러 NTFS 볼륨이 발견되었습니다.
-                    분석할 볼륨을 직접 선택해주세요.
-                </p>
-
+                <p>디스크 이미지에서 여러 NTFS 볼륨이 발견되었습니다. 분석할 볼륨을 직접 선택해주세요.</p>
             </div>
-
-            <span class="status-badge">
-                선택 필요
-            </span>
-
+            <span class="status-badge">선택 필요</span>
         </div>
 
-
-        <div id="volume-list">
-        </div>
-
+        <div id="volume-list"></div>
 
         <div class="action-row">
-
-            <button
-                id="continue-volume-button"
-                type="button"
-                class="primary-button"
-                disabled
-            >
+            <button id="continue-volume-button" type="button" class="primary-button" disabled>
                 선택한 볼륨으로 분석 계속
             </button>
-
         </div>
-
     </section>
 
 
@@ -239,397 +180,218 @@
     ========================================================= -->
 
     <section class="panel">
-
         <div class="panel-header">
-
             <div>
-
                 <h2>분석 진행 상태</h2>
-
-                <p>
-                    DFIR 파이프라인의 단계별 진행 상태입니다.
-                </p>
-
+                <p>DFIR 파이프라인의 단계별 진행 상태입니다.</p>
             </div>
-
-            <span
-                id="analysis-status"
-                class="status-badge"
-            >
-                준비
-            </span>
-
+            <span id="analysis-status" class="status-badge">준비</span>
         </div>
-
 
         <div class="pipeline">
-
-            <div
-                class="stage"
-                data-stage="01"
-                data-state="waiting"
-            >
-                <span class="stage-number">
-                    01
-                </span>
-
-                <span class="stage-name">
-                    입력
-                </span>
-
-                <span class="stage-state">
-                    대기
-                </span>
+            <div class="stage" data-stage="01" data-state="waiting">
+                <span class="stage-number">01</span>
+                <span class="stage-name">입력</span>
+                <span class="stage-state">대기</span>
             </div>
-
-
-            <div
-                class="stage"
-                data-stage="02"
-                data-state="waiting"
-            >
-                <span class="stage-number">
-                    02
-                </span>
-
-                <span class="stage-name">
-                    정규화
-                </span>
-
-                <span class="stage-state">
-                    대기
-                </span>
+            <div class="stage" data-stage="02" data-state="waiting">
+                <span class="stage-number">02</span>
+                <span class="stage-name">정규화</span>
+                <span class="stage-state">대기</span>
             </div>
-
-
-            <div
-                class="stage"
-                data-stage="03"
-                data-state="waiting"
-            >
-                <span class="stage-number">
-                    03
-                </span>
-
-                <span class="stage-name">
-                    아티팩트 선별
-                </span>
-
-                <span class="stage-state">
-                    대기
-                </span>
+            <div class="stage" data-stage="03" data-state="waiting">
+                <span class="stage-number">03</span>
+                <span class="stage-name">아티팩트 선별</span>
+                <span class="stage-state">대기</span>
             </div>
-
-
-            <div
-                class="stage"
-                data-stage="04"
-                data-state="waiting"
-            >
-                <span class="stage-number">
-                    04
-                </span>
-
-                <span class="stage-name">
-                    파싱
-                </span>
-
-                <span class="stage-state">
-                    대기
-                </span>
+            <div class="stage" data-stage="04" data-state="waiting">
+                <span class="stage-number">04</span>
+                <span class="stage-name">파싱</span>
+                <span class="stage-state">대기</span>
             </div>
-
-
-            <div
-                class="stage"
-                data-stage="05"
-                data-state="waiting"
-            >
-                <span class="stage-number">
-                    05
-                </span>
-
-                <span class="stage-name">
-                    근거 해석
-                </span>
-
-                <span class="stage-state">
-                    대기
-                </span>
+            <div class="stage" data-stage="05" data-state="waiting">
+                <span class="stage-number">05</span>
+                <span class="stage-name">근거 해석</span>
+                <span class="stage-state">대기</span>
             </div>
-
-
-            <div
-                class="stage"
-                data-stage="06"
-                data-state="waiting"
-            >
-                <span class="stage-number">
-                    06
-                </span>
-
-                <span class="stage-name">
-                    근거 검증
-                </span>
-
-                <span class="stage-state">
-                    대기
-                </span>
+            <div class="stage" data-stage="06" data-state="waiting">
+                <span class="stage-number">06</span>
+                <span class="stage-name">근거 검증</span>
+                <span class="stage-state">대기</span>
             </div>
-
-
-            <div
-                class="stage"
-                data-stage="07"
-                data-state="waiting"
-            >
-                <span class="stage-number">
-                    07
-                </span>
-
-                <span class="stage-name">
-                    보고서 생성
-                </span>
-
-                <span class="stage-state">
-                    대기
-                </span>
+            <div class="stage" data-stage="07" data-state="waiting">
+                <span class="stage-number">07</span>
+                <span class="stage-name">보고서 생성</span>
+                <span class="stage-state">대기</span>
             </div>
-
         </div>
-
-
-        <!-- ====================================================
-             실시간 로그
-        ===================================================== -->
 
         <div class="log-section">
-
             <div class="log-header">
-
-                <h3>
-                    실시간 로그
-                </h3>
-
-                <button
-                    id="clear-log"
-                    type="button"
-                    class="text-button"
-                >
-                    로그 지우기
-                </button>
-
+                <h3>실시간 로그</h3>
+                <button id="clear-log" type="button" class="text-button">로그 지우기</button>
             </div>
-
             <pre id="live-log">8vidence 준비 완료.</pre>
-
         </div>
-
     </section>
 
 
     <!-- ========================================================
-         분석 오류
+         통합 분석 결과 워크스페이스 (Summary / Timeline / Evidence / Report / Errors)
     ========================================================= -->
 
-    <section
-        id="errors-panel"
-        class="panel"
-    >
-
-        <div class="panel-header">
-
-            <div>
-
-                <h2>
-                    분석 오류 및 처리 내역
-                </h2>
-
-                <p>
-                    파이프라인 실행 중 발생한 오류,
-                    경고 및 재시도 기록입니다.
-                </p>
-
+    <section class="panel">
+        <div class="workspace-tabs-bar">
+            <div class="workspace-tabs" role="tablist">
+                <button type="button" class="workspace-tab active" data-tab="report">Report</button>
+                <button type="button" class="workspace-tab" data-tab="summary">Summary</button>
+                <button type="button" class="workspace-tab" data-tab="timeline">Timeline</button>
+                <button type="button" class="workspace-tab" data-tab="evidence">Evidence</button>
+                <button type="button" class="workspace-tab" data-tab="errors">Errors</button>
             </div>
-
-            <span
-                id="error-count"
-                class="status-badge"
-                data-level="success"
-            >
-                0건
-            </span>
-
+            <div class="report-actions">
+                <button id="download-report-button" type="button" class="secondary-button" disabled>
+                    보고서 내보내기 (.md)
+                </button>
+            </div>
         </div>
 
-
-        <div
-            id="error-summary"
-            class="error-summary"
-        >
-
-            <div class="error-summary-item">
-
-                <span class="error-summary-label">
-                    재시도
-                </span>
-
-                <strong id="error-retry-count">
-                    0
-                </strong>
-
+        <!-- Summary Tab -->
+        <div id="tab-pane-summary" class="workspace-tab-pane" data-tab-pane="summary" hidden>
+            <div id="summary-container">
+                <div class="section-empty">Case를 불러오거나 분석을 완료하면 신호등 검증 요약이 여기에 표시됩니다.</div>
             </div>
-
-
-            <div class="error-summary-item">
-
-                <span class="error-summary-label">
-                    건너뜀
-                </span>
-
-                <strong id="error-skip-count">
-                    0
-                </strong>
-
-            </div>
-
-
-            <div class="error-summary-item">
-
-                <span class="error-summary-label">
-                    중단
-                </span>
-
-                <strong id="error-abort-count">
-                    0
-                </strong>
-
-            </div>
-
         </div>
 
-
-        <div
-            id="error-list"
-            class="error-list"
-        >
-
-            <div
-                id="error-empty"
-                class="error-empty"
-            >
-                아직 기록된 오류가 없습니다.
+        <!-- Timeline Tab -->
+        <div id="tab-pane-timeline" class="workspace-tab-pane" data-tab-pane="timeline" hidden>
+            <div id="timeline-container">
+                <div class="section-empty">Case를 불러오거나 분석을 완료하면 시간순 타임라인이 여기에 표시됩니다.</div>
             </div>
-
         </div>
 
-    </section>
-
-
-    <!-- ========================================================
-         최종 보고서
-    ========================================================= -->
-
-    <section
-        id="report-panel"
-        class="panel"
-    >
-
-        <div class="panel-header">
-
-            <div>
-
-                <h2>
-                    최종 분석 보고서
-                </h2>
-
-                <p>
-                    Stage 07에서 생성된
-                    침해사고 분석 보고서입니다.
-                </p>
-
+        <!-- Evidence Explorer Tab -->
+        <div id="tab-pane-evidence" class="workspace-tab-pane" data-tab-pane="evidence" hidden>
+            <div class="evidence-toolbar">
+                <select id="ev-filter-artifact">
+                    <option value="">모든 아티팩트</option>
+                </select>
+                <select id="ev-filter-flag">
+                    <option value="">모든 플래그</option>
+                </select>
+                <input id="ev-filter-q" type="search" placeholder="경로, 명령행, 계정, IP 검색...">
+                <button id="ev-search-btn" type="button" class="secondary-button">검색</button>
+                <button id="ev-compare-btn" type="button" class="secondary-button" disabled>선택 비교 (0)</button>
             </div>
 
-
-            <div class="report-meta">
-
-                <span
-                    id="report-filename"
-                    class="report-filename"
-                >
-                    불러온 보고서 없음
-                </span>
-
+            <div class="evidence-table-wrap">
+                <table class="evidence-table">
+                    <thead>
+                        <tr>
+                            <th style="width:36px;"></th>
+                            <th style="width:140px;">Ref</th>
+                            <th style="width:130px;">Artifact</th>
+                            <th style="width:170px;">Timestamp</th>
+                            <th style="width:180px;">Flags</th>
+                            <th>요약</th>
+                        </tr>
+                    </thead>
+                    <tbody id="evidence-table-body">
+                        <tr>
+                            <td colspan="6" style="text-align:center;color:var(--text-dim);padding:20px;">
+                                Case를 불러오면 Stage 04 파싱 레코드를 검색·비교할 수 있습니다.
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
             </div>
 
-        </div>
-
-
-        <div
-            id="report-container"
-            class="report-container"
-        >
-
-            <div
-                id="report-empty"
-                class="report-empty"
-            >
-                Case를 불러오거나 분석을 완료하면
-                최종 보고서가 여기에 표시됩니다.
-            </div>
-
-        </div>
-
-
-        <!-- ====================================================
-             Evidence Detail Drawer
-        ===================================================== -->
-
-        <div
-            id="evidence-detail-panel"
-            class="evidence-detail-panel"
-            hidden
-        >
-
-            <div class="evidence-detail-header">
-
+            <div class="evidence-pagination">
+                <span id="ev-page-info">0건</span>
                 <div>
+                    <button id="ev-prev-btn" type="button" class="secondary-button" disabled>이전</button>
+                    <button id="ev-next-btn" type="button" class="secondary-button" disabled>다음</button>
+                </div>
+            </div>
+        </div>
 
-                    <h3 class="evidence-detail-title">
-                        근거 상세
-                    </h3>
-
-                    <div
-                        id="evidence-detail-ref"
-                        class="evidence-detail-ref"
-                    >
+        <!-- Report Tab (기존 마크다운 보고서 + 인라인 근거 상세 드로어 유지) -->
+        <div id="tab-pane-report" class="workspace-tab-pane" data-tab-pane="report">
+            <div id="report-panel">
+                <div class="panel-header">
+                    <div>
+                        <h2>최종 분석 보고서</h2>
+                        <p>Stage 07에서 생성된 침해사고 분석 보고서입니다.</p>
                     </div>
-
+                    <div class="report-meta">
+                        <span id="report-filename" class="report-filename">불러온 보고서 없음</span>
+                    </div>
                 </div>
 
+                <div id="report-container" class="report-container">
+                    <div id="report-empty" class="report-empty">
+                        Case를 불러오거나 분석을 완료하면 최종 보고서가 여기에 표시됩니다.
+                    </div>
+                </div>
 
-                <button
-                    id="evidence-close-button"
-                    type="button"
-                    class="evidence-close-button"
-                >
-                    닫기
-                </button>
-
+                <div id="evidence-detail-panel" class="evidence-detail-panel" hidden>
+                    <div class="evidence-detail-header">
+                        <div>
+                            <h3 class="evidence-detail-title">근거 상세</h3>
+                            <div id="evidence-detail-ref" class="evidence-detail-ref"></div>
+                        </div>
+                        <button id="evidence-close-button" type="button" class="evidence-close-button">닫기</button>
+                    </div>
+                    <div id="evidence-detail-content"></div>
+                </div>
             </div>
-
-
-            <div
-                id="evidence-detail-content"
-            >
-            </div>
-
         </div>
 
+        <!-- Errors Tab (기존 errors.jsonl 패널 유지) -->
+        <div id="tab-pane-errors" class="workspace-tab-pane" data-tab-pane="errors" hidden>
+            <div id="errors-panel">
+                <div class="panel-header">
+                    <div>
+                        <h2>분석 오류 및 처리 내역</h2>
+                        <p>파이프라인 실행 중 발생한 오류, 경고 및 재시도 기록입니다.</p>
+                    </div>
+                    <span id="error-count" class="status-badge" data-level="success">0건</span>
+                </div>
+
+                <div id="error-summary" class="error-summary">
+                    <div class="error-summary-item">
+                        <span class="error-summary-label">재시도</span>
+                        <strong id="error-retry-count">0</strong>
+                    </div>
+                    <div class="error-summary-item">
+                        <span class="error-summary-label">건너뜀</span>
+                        <strong id="error-skip-count">0</strong>
+                    </div>
+                    <div class="error-summary-item">
+                        <span class="error-summary-label">중단</span>
+                        <strong id="error-abort-count">0</strong>
+                    </div>
+                </div>
+
+                <div id="error-list" class="error-list">
+                    <div id="error-empty" class="error-empty">아직 기록된 오류가 없습니다.</div>
+                </div>
+            </div>
+        </div>
     </section>
 
 </main>
 
+<!-- Evidence Compare Modal -->
+<div id="compare-modal" class="modal-backdrop" hidden>
+    <div class="modal-box">
+        <div class="modal-header">
+            <h3>선택 근거 비교</h3>
+            <button id="compare-modal-close" type="button" class="secondary-button">닫기</button>
+        </div>
+        <div id="compare-modal-body" class="modal-body"></div>
+    </div>
+</div>
 
 <!--
   Evidence Ref 접두어. src/common/refs.py 가 원본이고 ui/evidence_refs.py
@@ -641,6 +403,7 @@
 
 <script src="/static/js/report.js"></script>
 <script src="/static/js/app.js"></script>
+<script src="/static/js/workspace.js"></script>
 
 </body>
 

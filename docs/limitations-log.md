@@ -1,5 +1,25 @@
 # limitations-log.md — 해결된 것의 기록
 
+## 2026-12-29 — PySide6 데스크톱 GUI 드리프트와 UI 이원화 (**해결됨**)
+
+웹 UI(`ui/`)와 별도 PySide6 프로토타입(`gui_main.py`·`pipeline_worker.py`)이
+공존하면서 데스크톱 GUI는 `--volume`, `--force-artifacts`, `--loop`, `--mode`를
+지원하지 못했고 `PySide6` 의존성과 테스트도 빠져 있었다(구 `limitations.md`
+1-6·4-6).
+
+### 조치
+- `FastAPI`(`ui/`) + `pywebview`(Edge WebView2 네이티브 창) 하이브리드 런처
+  `desktop_app.py`를 추가해 단일 실행 경로(`tools/live_check.py`)로 통합했다.
+- `start.bat`은 데스크톱 창 모드를 기본으로 하며 `--browser`로 기존 웹/SIEM
+  연동 모드를 유지한다.
+- 분석 중지, Ollama 모델 목록 조회, 케이스 목록 전환, 고급 옵션(프로필·`--mode`·
+  `--loop`·`--limit`·`--num-ctx`·`--max-chunks`·`--artifacts`), 5개 결과 탭
+  (Report·Summary·Timeline·Evidence 검색/비교·Errors), 보고서 다운로드를 통합했다.
+- 구 `gui_main.py`·`pipeline_worker.py`를 제거하고(이력은 `347623f`에 보존),
+  `tests/test_ui_api.py`로 API·명령 조립·내장 서버 스모크를 고정했다.
+
+---
+
 ## 2026-09-11 — 64MB 짜리 Sysmon 로그를 "증거에 없음"으로 보고했다 (**해결됨**)
 
 정답 시나리오와 처음으로 대조한 실행(`Final-*`)에서 키오스크·포스기가 침해

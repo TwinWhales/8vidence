@@ -1124,6 +1124,7 @@ window.ReportRenderer = (() => {
     return {
         render,
         renderInto,
+        loadEvidenceDetail,
     };
 
 })();

@@ -101,27 +101,21 @@ document.addEventListener("DOMContentLoaded", () => {
             browseButton.textContent = "여는 중...";
 
             try {
-                const response =
-                    await fetch(
-                        "/api/evidence/browse"
-                    );
-
-                const data =
-                    await response.json();
-
-                if (!response.ok) {
-                    throw new Error(
-                        data.detail ||
-                        "증거 폴더 선택에 실패했습니다."
-                    );
+                let data;
+                if (window.pywebview?.api?.browse_folder) {
+                    data = await window.pywebview.api.browse_folder();
+                } else {
+                    const response = await fetch("/api/evidence/browse");
+                    data = await response.json();
+                    if (!response.ok) {
+                        throw new Error(
+                            data.detail || "증거 폴더 선택에 실패했습니다."
+                        );
+                    }
                 }
 
-                if (
-                    data.selected &&
-                    data.path
-                ) {
-                    evidenceInput.value =
-                        data.path;
+                if (data && data.selected && data.path) {
+                    evidenceInput.value = data.path;
                 }
 
             } catch (error) {
@@ -152,27 +146,21 @@ document.addEventListener("DOMContentLoaded", () => {
                 "여는 중...";
 
             try {
-                const response =
-                    await fetch(
-                        "/api/evidence/browse-image"
-                    );
-
-                const data =
-                    await response.json();
-
-                if (!response.ok) {
-                    throw new Error(
-                        data.detail ||
-                        "디스크 이미지 선택에 실패했습니다."
-                    );
+                let data;
+                if (window.pywebview?.api?.browse_image) {
+                    data = await window.pywebview.api.browse_image();
+                } else {
+                    const response = await fetch("/api/evidence/browse-image");
+                    data = await response.json();
+                    if (!response.ok) {
+                        throw new Error(
+                            data.detail || "디스크 이미지 선택에 실패했습니다."
+                        );
+                    }
                 }
 
-                if (
-                    data.selected &&
-                    data.path
-                ) {
-                    evidenceInput.value =
-                        data.path;
+                if (data && data.selected && data.path) {
+                    evidenceInput.value = data.path;
                 }
 
             } catch (error) {
@@ -256,7 +244,19 @@ document.addEventListener("DOMContentLoaded", () => {
                     errorsPanel.scrollIntoView({
                         behavior: "smooth",
                         block: "start",
-                    });
+                        window.EightvidenceApp = {
+        loadCase: async (caseId) => {
+            caseIdInput.value = caseId;
+            stopPolling();
+            const ok = await loadCase(caseId);
+            if (ok) {
+                statusBadge.textContent = "불러옴";
+            }
+            return ok;
+        },
+        getActiveCaseId: () => caseIdInput.value.trim(),
+    };
+});
                 }
 
             } finally {
@@ -322,6 +322,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
             renderReport(
                 reportData
+            );
+
+            window.dispatchEvent(
+                new CustomEvent("8vidence:case-loaded", {
+                    detail: { caseId },
+                })
             );
 
             return true;
@@ -415,7 +421,19 @@ document.addEventListener("DOMContentLoaded", () => {
                 model: model,
                 volume: null,
                 force: false,
-            });
+                window.EightvidenceApp = {
+        loadCase: async (caseId) => {
+            caseIdInput.value = caseId;
+            stopPolling();
+            const ok = await loadCase(caseId);
+            if (ok) {
+                statusBadge.textContent = "불러옴";
+            }
+            return ok;
+        },
+        getActiveCaseId: () => caseIdInput.value.trim(),
+    };
+});
         }
     );
 
@@ -477,7 +495,19 @@ document.addEventListener("DOMContentLoaded", () => {
                 model: model,
                 volume: selectedVolume,
                 force: true,
-            });
+                window.EightvidenceApp = {
+        loadCase: async (caseId) => {
+            caseIdInput.value = caseId;
+            stopPolling();
+            const ok = await loadCase(caseId);
+            if (ok) {
+                statusBadge.textContent = "불러옴";
+            }
+            return ok;
+        },
+        getActiveCaseId: () => caseIdInput.value.trim(),
+    };
+});
         }
     );
 
@@ -495,6 +525,9 @@ document.addEventListener("DOMContentLoaded", () => {
         force,
     }) {
         try {
+            const extraOptions =
+                window.WorkspaceUI?.getAnalysisOptions?.() || {};
+
             const response =
                 await fetch(
                     "/api/analysis/start",
@@ -508,6 +541,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
                         body:
                             JSON.stringify({
+                                ...extraOptions,
+
                                 case_id:
                                     caseId,
 
@@ -541,6 +576,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
             statusBadge.textContent =
                 "분석 중";
+
+            window.dispatchEvent(
+                new CustomEvent("8vidence:analysis-state", {
+                    detail: { caseId, status: "running" },
+                })
+            );
 
             if (
                 volume !== null
@@ -682,6 +723,43 @@ document.addEventListener("DOMContentLoaded", () => {
                     []
                 );
 
+                window.dispatchEvent(
+                    new CustomEvent("8vidence:analysis-state", {
+                        detail: { caseId, status: "volume_required" },
+                    })
+                );
+
+                await updateErrors(
+                    caseId
+                );
+
+                return;
+            }
+
+
+            // ----------------------------------------------------
+            // 사용자 중지
+            // ----------------------------------------------------
+
+            if (
+                data.status ===
+                "stopped"
+            ) {
+                stopPolling();
+
+                updateStages(
+                    data.stage_details || {}
+                );
+
+                startButton.disabled =
+                    false;
+
+                window.dispatchEvent(
+                    new CustomEvent("8vidence:analysis-state", {
+                        detail: { caseId, status: "stopped" },
+                    })
+                );
+
                 await updateErrors(
                     caseId
                 );
@@ -714,12 +792,24 @@ document.addEventListener("DOMContentLoaded", () => {
 
                 hideVolumeSelection();
 
+                window.dispatchEvent(
+                    new CustomEvent("8vidence:analysis-state", {
+                        detail: { caseId, status: "completed" },
+                    })
+                );
+
                 await updateErrors(
                     caseId
                 );
 
                 await updateReport(
                     caseId
+                );
+
+                window.dispatchEvent(
+                    new CustomEvent("8vidence:case-loaded", {
+                        detail: { caseId },
+                    })
                 );
 
                 return;
@@ -749,6 +839,12 @@ document.addEventListener("DOMContentLoaded", () => {
                     continueVolumeButton.disabled =
                         false;
                 }
+
+                window.dispatchEvent(
+                    new CustomEvent("8vidence:analysis-state", {
+                        detail: { caseId, status: "failed" },
+                    })
+                );
 
                 await updateErrors(
                     caseId
@@ -817,6 +913,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
             failed:
                 "실패",
+
+            stopped:
+                "중지됨",
 
             volume_required:
                 "볼륨 선택 필요",
@@ -1035,6 +1134,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
             failed:
                 "실패",
+
+            stopped:
+                "중지됨",
         };
 
         return (
@@ -1174,7 +1276,19 @@ document.addEventListener("DOMContentLoaded", () => {
 
             block:
                 "center",
-        });
+            window.EightvidenceApp = {
+        loadCase: async (caseId) => {
+            caseIdInput.value = caseId;
+            stopPolling();
+            const ok = await loadCase(caseId);
+            if (ok) {
+                statusBadge.textContent = "불러옴";
+            }
+            return ok;
+        },
+        getActiveCaseId: () => caseIdInput.value.trim(),
+    };
+});
     }
 
 
@@ -2183,4 +2297,16 @@ document.addEventListener("DOMContentLoaded", () => {
         log.textContent =
             "";
     }
+    window.EightvidenceApp = {
+        loadCase: async (caseId) => {
+            caseIdInput.value = caseId;
+            stopPolling();
+            const ok = await loadCase(caseId);
+            if (ok) {
+                statusBadge.textContent = "불러옴";
+            }
+            return ok;
+        },
+        getActiveCaseId: () => caseIdInput.value.trim(),
+    };
 });
