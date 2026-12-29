@@ -430,6 +430,58 @@ def selection_schema(
             if names
             else {"type": "array", "maxItems": 0}
         )
+        other_predicates = [p for p in predicate_names if p != "spawned"]
+        assertion_branches: list[dict[str, Any]] = [
+            {
+                "type": "object",
+                "properties": {
+                    "predicate": {"enum": other_predicates},
+                    "subject": {
+                        "type": "object",
+                        "properties": {"ref": {"const": ref}, "field": {"enum": names}},
+                        "required": ["ref", "field"], "additionalProperties": False,
+                    },
+                    # Map owns one record. Cross-record endpoint relations
+                    # belong to connection Reduce; allowing them here made
+                    # the 7B model invent same_path links between unrelated
+                    # records. Packet joins use a concrete ref string.
+                    "object": {"type": ["string", "number", "boolean"]},
+                    "tolerance_seconds": {"type": "number", "minimum": 0},
+                },
+                "required": ["predicate", "subject", "object"],
+                "additionalProperties": False,
+            }
+        ]
+        # Ollama 문법 변환기는 if/then 을 조용히 무시하고 oneOf 는 강제한다
+        # (2026-12-29 Ollama 0.40.26 실측). spawned 는 incident_context.child_refs
+        # 를 든 레코드에서만, 그 필드를 subject 로만 낼 수 있게 좁힌다.
+        if "incident_context.child_refs" in names:
+            assertion_branches.append(
+                {
+                    "type": "object",
+                    "properties": {
+                        "predicate": {"const": "spawned"},
+                        "subject": {
+                            "type": "object",
+                            "properties": {
+                                "ref": {"const": ref},
+                                "field": {"const": "incident_context.child_refs"},
+                            },
+                            "required": ["ref", "field"],
+                            "additionalProperties": False,
+                        },
+                        "object": {"type": ["string", "number", "boolean"]},
+                        "tolerance_seconds": {"type": "number", "minimum": 0},
+                    },
+                    "required": ["predicate", "subject", "object"],
+                    "additionalProperties": False,
+                }
+            )
+        assertion_item_schema: dict[str, Any] = (
+            assertion_branches[0]
+            if len(assertion_branches) == 1
+            else {"oneOf": assertion_branches}
+        )
         properties = {
             "ref": {"const": ref},
             "technique": technique_schema,
@@ -439,25 +491,7 @@ def selection_schema(
             "assertions": {
                 "type": "array",
                 "maxItems": 6,
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "predicate": {"enum": predicate_names},
-                        "subject": {
-                            "type": "object",
-                            "properties": {"ref": {"const": ref}, "field": {"enum": names}},
-                            "required": ["ref", "field"], "additionalProperties": False,
-                        },
-                        # Map owns one record. Cross-record endpoint relations
-                        # belong to connection Reduce; allowing them here made
-                        # the 7B model invent same_path links between unrelated
-                        # records. Packet joins use a concrete ref string.
-                        "object": {"type": ["string", "number", "boolean"]},
-                        "tolerance_seconds": {"type": "number", "minimum": 0},
-                    },
-                    "required": ["predicate", "subject", "object"],
-                    "additionalProperties": False,
-                },
+                "items": assertion_item_schema,
             },
         }
         packet_id = record.get("packet_id")

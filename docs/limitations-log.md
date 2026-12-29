@@ -1,5 +1,32 @@
 # limitations-log.md — 해결된 것의 기록
 
+## 2026-12-29 — `must_review` 출력 예산 분할 · `spawned` oneOf 제약 · 재시도 온도 점진 상향 (**해결됨**)
+
+`limitations.md` `3-2`, `3-2-1`, `3-9`의 즉시 조치 가능 항목 세 건을 반영했다.
+
+### 1. 출력 예산 기반 동적 청크 분할 (`3-2`)
+- `allocation.chunk_records()`가 입력 글자 수뿐 아니라 조각 안의 `must_review`
+  레코드 수 × `ESTIMATED_DISPOSITION_TOKENS`(60토큰)를 감시하도록 확장했다.
+- `RESERVE_SELECTION_TOKENS = 3,072` 기준 기본 여유분(`720토큰`)을 제외한
+  `max_must_review_per_chunk = 39`건에서 선제 분할하며, `must_review`가 밀집된
+  패킷도 `packet_id`를 유지한 채 안전하게 분할한다.
+
+### 2. Ollama `if`/`then` 실측 및 `spawned` `oneOf` 좁히기 (`3-2-1`)
+- `Ollama 0.40.26` + `qwen2.5:7b` 실측 결과:
+  - `if`/`then` 조건부 스키마: HTTP 400은 나지 않았으나 **제약이 조용히 무시됨**
+    (`predicate: "spawned"` 요청 시 금지된 `fields.ParentImage`를 그대로 반환).
+  - `oneOf` 분기 스키마: **엄격히 강제됨**(`fields.ParentImage` 요청에도
+    `incident_context.child_refs` 반환).
+- 이에 `llm_client.selection_schema()`에서 `spawned`를 `oneOf` 분기로 분리해
+  `incident_context.child_refs`를 가진 레코드에서 그 필드만 `subject`로 낼 수 있게 좁혔다.
+
+### 3. `temperature 0` 재시도 온도 점진 상향 (`3-9`)
+- `normalize()`(02단계)와 `_select_chunk()`(05단계 Map)에서 기본 온도가 `0.0`일 때만
+  1회차 `0.0` → 2회차 `0.3` → 3회차+ `0.5`로 올려 같은 오답 반복을 끊고,
+  `finally`에서 원래 `backend.temperature`로 복원한다(동결 `src/common/llm.py` 미수정).
+
+---
+
 ## 2026-12-29 — PySide6 데스크톱 GUI 드리프트와 UI 이원화 (**해결됨**)
 
 웹 UI(`ui/`)와 별도 PySide6 프로토타입(`gui_main.py`·`pipeline_worker.py`)이

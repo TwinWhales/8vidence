@@ -266,6 +266,39 @@ def test_a_call_failure_that_is_not_a_timeout_aborts_without_retrying(tmp_path, 
     assert len(backend.calls) == 1
 
 
+def test_retry_temperature_bumps_only_from_zero_and_restores(tmp_path, scenario_body):
+    from src.stage02_normalize import normalize as normalize_mod
+
+    assert normalize_mod._retry_temperature(0.0, 1) == 0.0
+    assert normalize_mod._retry_temperature(0.0, 2) == 0.3
+    assert normalize_mod._retry_temperature(0.0, 3) == 0.5
+    assert normalize_mod._retry_temperature(0.0, 5) == 0.5
+    assert normalize_mod._retry_temperature(0.4, 2) == 0.4
+
+    seen_temps: list[float] = []
+
+    class TempRecordingBackend(FakeBackend):
+        def __init__(self, *responses):
+            super().__init__(*responses)
+            self.temperature = 0.0
+
+        def complete(self, system, user, *, fmt=None):
+            seen_temps.append(self.temperature)
+            return super().complete(system, user, fmt=fmt)
+
+    broken = copy.deepcopy(scenario_body)
+    broken["target_os"] = "macos"
+    backend = TempRecordingBackend(
+        json.dumps(broken, ensure_ascii=False),
+        json.dumps(scenario_body, ensure_ascii=False),
+    )
+    log = errlog.ErrorLog.for_case(tmp_path)
+    normalize({"case_id": "C-001", "raw": "x", "evidence": {}}, NormalizeClient(backend, few_shot=False), log)
+
+    assert seen_temps == [0.0, 0.3]
+    assert backend.temperature == 0.0
+
+
 def test_timeout_is_recorded_under_its_own_type(tmp_path, scenario_body):
     log = errlog.ErrorLog.for_case(tmp_path)
     backend = FakeBackend(
