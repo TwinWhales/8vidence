@@ -84,6 +84,7 @@ DFIR_LIVE_MODEL=qwen2.5:7b .venv/Scripts/python.exe -m pytest tests/test_llm_liv
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import urllib.error
@@ -97,6 +98,7 @@ from src.stage02_normalize import coverage
 from src.stage02_normalize import llm_client as normalize_client
 from src.stage02_normalize import normalize as normalize_mod
 from src.stage03_select import select as select_mod
+from src.stage05_interpret import allocation
 from src.stage05_interpret import interpret as interpret_mod
 from src.stage04_parse import flagging
 from src.stage05_interpret import assembly as assembly_mod
@@ -346,15 +348,39 @@ def test_splitting_the_query_does_not_lose_records(case: Path) -> None:
     검사가 통째로 헐거워집니다.
 
     창을 좁혀 조각을 강제합니다 — 픽스처는 작아서 기본 창에서는 한 번에
-    들어갑니다.
+    들어갑니다. 프롬프트 고정분을 실제로 재서 `num_ctx` 를 정하므로,
+    시스템 프롬프트가 자라도 예산이 0자가 돼 엉뚱한 이유로 깨지지 않습니다.
     """
+    reserve_output = 4096
+    target_budget = 1000
+    scenario = io.read_json(case / "02_scenario.json")
+    probe = interpret_client.InterpretClient(
+        llm.StubBackend(fixture=FIXTURES / "05_selection.json"),
+        mappings=MAPPINGS,
+    )
+    overhead = probe.selection_overhead_chars(scenario)
+    num_ctx = (
+        math.ceil((overhead + target_budget) / allocation.CHARS_PER_TOKEN)
+        + reserve_output
+    )
+
+    known_records = io.read_parsed_records(case / "04_parsed")
+    budget_chars = allocation.char_budget(
+        num_ctx, overhead, reserve_output_tokens=reserve_output
+    )
+    assert len(allocation.chunk_records(list(known_records.values()), budget_chars)) >= 2, (
+        "조각이 둘 이상으로 나뉘지 않으면 이 테스트는 분할을 보지 못한다"
+    )
+
     out = _run_interpret(
         case, "05_chunked.json", "assemble",
-        "--num-ctx", "5400", "--reserve-output-tokens", "4096", "--max-chunks", "8",
+        "--num-ctx", str(num_ctx),
+        "--reserve-output-tokens", str(reserve_output),
+        "--max-chunks", "8",
     )
 
     doc = io.read_json(out)
-    known = set(io.read_parsed_records(case / "04_parsed"))
+    known = set(known_records)
     assert doc["input_refs"], "전달한 레코드가 하나도 기록되지 않았다"
     assert len(doc["input_refs"]) == len(set(doc["input_refs"])), "input_refs 에 중복이 있다"
     _assert_refs_exist(doc, known)
