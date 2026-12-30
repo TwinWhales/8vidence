@@ -71,11 +71,16 @@ DEFAULT_WINDOW_SECONDS = 300
 #: 동안 창 밖 신호가 자리를 다 먹었다(``allocation._rank`` 설명).
 OUTSIDE_WINDOW = "outside_time_range"
 
+#: Sysmon EID 5(프로세스 종료)는 실행 수명 계산용 맥락 플래그이며 의심 신호가 아니다.
+#: ``incident_context.enrich`` 가 배분보다 먼저 EID 5 를 모두 읽으므로, 여기 넣어도
+#: 수명 계산은 그대로 유지되고 정상 종료 이벤트의 0순위 자리 점유만 막는다(``limitations.md`` 3-3).
+LIFECYCLE_CLOSED = "process_lifecycle_closed"
+
 #: 플래그이긴 하나 "볼 만하다"는 신호가 아닌 것.
 #:
 #: ``outside_time_range``는 정보 표시일 뿐이다. 이것을 신호로 치면
 #: 선별 범위 밖 레코드가 우선 전달되어, 시간 범위를 좁힌 의미가 사라진다.
-NON_SIGNAL_FLAGS = frozenset({OUTSIDE_WINDOW})
+NON_SIGNAL_FLAGS = frozenset({OUTSIDE_WINDOW, LIFECYCLE_CLOSED})
 
 BENIGN_POWERSHELL_PATTERNS = (
     "$__cmdletization",

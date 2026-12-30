@@ -415,6 +415,17 @@ def validate_model_claims(
                 )
 
 
+RETRY_TEMPERATURES: tuple[float, ...] = (0.0, 0.3, 0.5)
+
+
+def _retry_temperature(base_temperature: float, attempt: int) -> float:
+    """``temperature == 0`` 일 때만 재시도 회차에서 점진적으로 올린다(``limitations.md`` 3-9)."""
+    if base_temperature != 0.0:
+        return base_temperature
+    idx = min(max(0, attempt - 1), len(RETRY_TEMPERATURES) - 1)
+    return RETRY_TEMPERATURES[idx]
+
+
 def interpret(
     scenario: dict[str, Any],
     records: list[dict[str, Any]],
@@ -448,144 +459,149 @@ def interpret(
     ]
 
     feedback: str | None = None
+    backend = getattr(client, "backend", None)
+    base_temp = getattr(backend, "temperature", None)
 
-    for attempt in range(
-        1,
-        max_attempts + 1,
-    ):
-        try:
-            body = client.propose_findings(
-                scenario,
-                records,
-                feedback,
-            )
-
-            if queries is not None:
-                queries.record(
-                    client,
-                    "findings",
-                    note=f"시도 {attempt}",
-                    refs=[record["ref"] for record in records],
+    try:
+        for attempt in range(
+            1,
+            max_attempts + 1,
+        ):
+            if isinstance(base_temp, (int, float)):
+                backend.temperature = _retry_temperature(float(base_temp), attempt)
+            try:
+                body = client.propose_findings(
+                    scenario,
+                    records,
+                    feedback,
                 )
 
-            findings = build_findings(
-                body,
-                case_id,
-                generator,
-                input_refs,
-            )
+                if queries is not None:
+                    queries.record(
+                        client,
+                        "findings",
+                        note=f"시도 {attempt}",
+                        refs=[record["ref"] for record in records],
+                    )
 
-            schema.validate(
-                findings,
-                "findings",
-            )
+                findings = build_findings(
+                    body,
+                    case_id,
+                    generator,
+                    input_refs,
+                )
 
-            validate_model_claims(
-                findings,
-                records,
-            )
+                schema.validate(
+                    findings,
+                    "findings",
+                )
 
-            return findings
+                validate_model_claims(
+                    findings,
+                    records,
+                )
 
-        except ClaimValidationError as e:
-            detail = e.as_detail()
+                return findings
 
-            saved = dump_raw(
-                log,
-                attempt,
-                client.last_raw,
-            )
+            except ClaimValidationError as e:
+                detail = e.as_detail()
 
-            if saved:
-                detail["raw"] = saved
+                saved = dump_raw(
+                    log,
+                    attempt,
+                    client.last_raw,
+                )
 
-            log.record(
-                STAGE,
-                "claim_validation",
-                detail,
-                action="retry",
-                attempt=attempt,
-            )
+                if saved:
+                    detail["raw"] = saved
 
-            feedback = (
-                "이전 응답의 claim이 실제 입력 레코드와 일치하지 않습니다.\n"
-                f"{e}\n"
-                "claims의 ref, field, value는 반드시 같은 입력 레코드에서 "
-                "직접 가져오십시오. 다른 레코드의 값을 추론해서 붙이지 마십시오. "
-                "특히 value는 요약하지 말고 입력 레코드의 원본 값을 그대로 "
-                "사용하십시오."
-            )
+                log.record(
+                    STAGE,
+                    "claim_validation",
+                    detail,
+                    action="retry",
+                    attempt=attempt,
+                )
 
-        except llm.MalformedOutput as e:
-            detail: dict[str, Any] = {
-                "message": str(e),
-            }
+                feedback = (
+                    "이전 응답의 claim이 실제 입력 레코드와 일치하지 않습니다.\n"
+                    f"{e}\n"
+                    "claims의 ref, field, value는 반드시 같은 입력 레코드에서 "
+                    "직접 가져오십시오. 다른 레코드의 값을 추론해서 붙이지 마십시오. "
+                    "특히 value는 요약하지 말고 입력 레코드의 원본 값을 그대로 "
+                    "사용하십시오."
+                )
 
-            saved = dump_raw(
-                log,
-                attempt,
-                client.last_raw,
-            )
+            except llm.MalformedOutput as e:
+                detail: dict[str, Any] = {
+                    "message": str(e),
+                }
 
-            if saved:
-                detail["raw"] = saved
+                saved = dump_raw(
+                    log,
+                    attempt,
+                    client.last_raw,
+                )
 
-            log.record(
-                STAGE,
-                "malformed_output",
-                detail,
-                action="retry",
-                attempt=attempt,
-            )
+                if saved:
+                    detail["raw"] = saved
 
-            feedback = (
-                f"응답에서 JSON을 찾지 못했습니다: {e}"
-            )
+                log.record(
+                    STAGE,
+                    "malformed_output",
+                    detail,
+                    action="retry",
+                    attempt=attempt,
+                )
 
-        except llm.LLMTimeout as e:
-            # 시간 초과는 응답 자체가 없다.
-            # last_raw는 이전 시도의 것이므로 이번 실패 원문으로 저장하지 않는다.
-            log.record(
-                STAGE,
-                "timeout",
-                {"message": str(e)},
-                action="retry",
-                attempt=attempt,
-            )
+                feedback = (
+                    f"응답에서 JSON을 찾지 못했습니다: {e}"
+                )
 
-            feedback = None
+            except llm.LLMTimeout as e:
+                log.record(
+                    STAGE,
+                    "timeout",
+                    {"message": str(e)},
+                    action="retry",
+                    attempt=attempt,
+                )
 
-        except llm.LLMError as e:
-            # 모델명 오타나 서버 미기동 같은 오류는 재시도해도 동일하다.
-            log.abort(
-                STAGE,
-                "llm_error",
-                {"message": str(e)},
-            )
+                feedback = None
 
-        except schema.SchemaViolation as violation:
-            detail = violation.as_detail()
+            except llm.LLMError as e:
+                log.abort(
+                    STAGE,
+                    "llm_error",
+                    {"message": str(e)},
+                )
 
-            saved = dump_raw(
-                log,
-                attempt,
-                client.last_raw,
-            )
+            except schema.SchemaViolation as violation:
+                detail = violation.as_detail()
 
-            if saved:
-                detail["raw"] = saved
+                saved = dump_raw(
+                    log,
+                    attempt,
+                    client.last_raw,
+                )
 
-            log.record(
-                STAGE,
-                "schema_violation",
-                detail,
-                action="retry",
-                attempt=attempt,
-            )
+                if saved:
+                    detail["raw"] = saved
 
-            feedback = (
-                f"{violation.field}: {violation.message}"
-            )
+                log.record(
+                    STAGE,
+                    "schema_violation",
+                    detail,
+                    action="retry",
+                    attempt=attempt,
+                )
+
+                feedback = (
+                    f"{violation.field}: {violation.message}"
+                )
+    finally:
+        if isinstance(base_temp, (int, float)):
+            backend.temperature = base_temp
 
     log.abort(
         STAGE,
@@ -633,8 +649,7 @@ def _select_chunk(
     try:
         for attempt in range(1, max_attempts + 1):
             if isinstance(base_temp, (int, float)):
-                idx = min(attempt - 1, 2)
-                backend.temperature = (0.0, 0.3, 0.5)[idx] if base_temp == 0.0 else base_temp
+                backend.temperature = _retry_temperature(float(base_temp), attempt)
             try:
                 picked = client.propose_selection(scenario, chunk, feedback)
                 if queries is not None:
@@ -740,31 +755,40 @@ def _connect(
             return []
 
     feedback: str | None = None
-    for attempt in range(1, max_attempts + 1):
-        try:
-            found = client.propose_connections(
-                scenario, picked, relation_catalog, feedback,
-            )
-            if queries is not None:
-                queries.record(
-                    client, "connections", note=f"단서 {len(picked)}건 → 묶음 {len(found)}건"
+    backend = getattr(client, "backend", None)
+    base_temp = getattr(backend, "temperature", None)
+
+    try:
+        for attempt in range(1, max_attempts + 1):
+            if isinstance(base_temp, (int, float)):
+                backend.temperature = _retry_temperature(float(base_temp), attempt)
+            try:
+                found = client.propose_connections(
+                    scenario, picked, relation_catalog, feedback,
                 )
-            return found
-        except llm.MalformedOutput as e:
-            feedback = str(e)
-            if queries is not None:
-                queries.record(client, "connections_retry", note=feedback)
-            if attempt < max_attempts:
-                log.record(
-                    STAGE, "malformed_output", {"message": feedback},
-                    action="retry", attempt=attempt,
-                )
-                continue
-        except llm.LLMError as e:
-            feedback = str(e)
-            if queries is not None:
-                queries.record(client, "connections_failed", note=feedback)
-            break
+                if queries is not None:
+                    queries.record(
+                        client, "connections", note=f"단서 {len(picked)}건 → 묶음 {len(found)}건"
+                    )
+                return found
+            except llm.MalformedOutput as e:
+                feedback = str(e)
+                if queries is not None:
+                    queries.record(client, "connections_retry", note=feedback)
+                if attempt < max_attempts:
+                    log.record(
+                        STAGE, "malformed_output", {"message": feedback},
+                        action="retry", attempt=attempt,
+                    )
+                    continue
+            except llm.LLMError as e:
+                feedback = str(e)
+                if queries is not None:
+                    queries.record(client, "connections_failed", note=feedback)
+                break
+    finally:
+        if isinstance(base_temp, (int, float)):
+            backend.temperature = base_temp
 
     client.last_incident_story = None
     log.record(

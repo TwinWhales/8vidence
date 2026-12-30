@@ -1185,3 +1185,69 @@ def test_prompt_examples_are_templates_not_sentences():
                 f"{prompt.name}:{number} 의 좋음 예시에 빈칸(<...>)이 없다 — "
                 f"완성된 문장은 소견으로 새어 나간다: {stripped}"
             )
+
+
+def test_required_story_refs_caps_dense_must_review_by_severity():
+    from src.stage05_interpret.llm_client import MAX_STORY_REQUIRED_REFS, required_story_refs
+
+    picked = [
+        {**_pick(f"SYSMON#{i}"), "severity": "info", "attention_signals": ["sig"]}
+        for i in range(6)
+    ] + [
+        {**_pick(f"SYSMON#{i}"), "severity": "high", "attention_signals": ["sig"]}
+        for i in range(10, 18)
+    ]
+    req = required_story_refs(picked)
+    assert len(req) == MAX_STORY_REQUIRED_REFS
+    assert req == [f"SYSMON#{i}" for i in range(10, 18)]
+
+    fmt = connection_schema({"techniques": []}, picked, [])
+    sentences = fmt["properties"]["incident_story"]["properties"]["sentences"]
+    assert len(sentences["allOf"]) == MAX_STORY_REQUIRED_REFS
+
+
+def test_process_lifecycle_closed_is_not_a_signal():
+    from src.stage05_interpret import record_filter
+
+    lifecycle_only = {
+        "ref": "SYSMON#500",
+        "artifact": "evtx:Sysmon",
+        "event_id": 5,
+        "flags": ["process_lifecycle_closed"],
+    }
+    lifecycle_plus_real = {
+        "ref": "SYSMON#501",
+        "artifact": "evtx:Sysmon",
+        "event_id": 5,
+        "flags": ["process_lifecycle_closed", "shell_spawned"],
+    }
+    assert record_filter.is_signal(lifecycle_only) is False
+    assert record_filter.is_signal(lifecycle_plus_real) is True
+
+
+def test_connect_and_interpret_bump_retry_temperature_from_zero(tmp_path):
+    from src.stage05_interpret import interpret as interpret_mod
+
+    assert interpret_mod._retry_temperature(0.0, 1) == 0.0
+    assert interpret_mod._retry_temperature(0.0, 2) == 0.3
+    assert interpret_mod._retry_temperature(0.0, 3) == 0.5
+    assert interpret_mod._retry_temperature(0.4, 2) == 0.4
+
+    seen: list[float] = []
+
+    class TempBackend(FakeBackend):
+        def __init__(self, *responses):
+            super().__init__(*responses)
+            self.temperature = 0.0
+
+        def complete(self, system, user, *, fmt=None):
+            seen.append(self.temperature)
+            return super().complete(system, user, fmt=fmt)
+
+    backend = TempBackend("not json", json.dumps({"connections": []}))
+    client = InterpretClient(backend)
+    log = errlog.ErrorLog.for_case(tmp_path)
+    interpret_mod._connect({"techniques": []}, [_pick("SYSMON#1"), _pick("MFT#1")], client, log, None)
+
+    assert seen == [0.0, 0.3]
+    assert backend.temperature == 0.0

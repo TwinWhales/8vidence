@@ -113,7 +113,7 @@
 ### 3-1. 조사 피드백 루프백(Investigation Loopback)과 신규 트레이드오프
 루프백(`LOOP=1`, `tools/live_check.py --loop`) 도입으로 유예된 Tier 2 증거를 2차에서 회수할 수 있게 되었지만(해결 이력은 [limitations-log.md](limitations-log.md) 참조), 아래 세 가지 한계가 남습니다.
 
-- **잔존 한계 ① — 증거 증가에 따른 서사(`incident_story`) 스킵**: 2차 루프백으로 `must_review` 레코드가 과밀해지면, 모든 `must_review` 인용을 강제하는 `connection_schema`(`allOf`/`contains`)를 로컬 LLM이 3회 재시도 안에 충족하지 못해 서사 작성이 스킵됩니다(소견 건수는 늘어나지만 보고서 첫머리의 사건 개요 서사가 빠짐).
+- **잔존 한계 ① — 증거 증가에 따른 서사(`incident_story`) 스킵 (완화 반영)**: `required_story_refs()`가 심각도(`high→info`) 우선순위로 최대 `MAX_STORY_REQUIRED_REFS = 8`건만 `allOf`/`contains` 필수 인용으로 묶도록 완화했습니다([limitations-log.md](limitations-log.md) 참조). 나머지 ref도 자유롭게 인용 가능하며, 다만 단서 자체가 예산(`char_budget`)을 초과하면 Reduce 종합은 건너뜁니다.
 - **잔존 한계 ② — 05단계 기법 오배정(라벨 스왑)**: 모델이 행위를 정확히 잡고도 잘못된 기법 라벨을 붙여 06단계 `technique_unsupported`로 기각되는 경우가 남습니다.
   - 열거형을 매핑 테이블 전체(2026-09-10 측정 당시 41개, 현재 Windows 매핑 48개)로 넓힌 뒤 `T1091 ← evtx:Sysmon` 같은 "라벨 부재형 기각"은 크게 줄었고, 남은 것은 `schtasks.exe`를 `T1547.001`로 붙이는 등의 **진짜 오배정**입니다. (`T1053.005` 매핑의 `evtx:Sysmon` 누락은 이미 반영되었고, 근거는 `benchmark/rejections.yaml`에 기록됨.)
   - 실행 간 소견 건수 편차(예: 19건 vs 10건)가 크므로 1회 실행 수치로 설정을 비교하지 않습니다.
@@ -144,8 +144,9 @@
 - `allocation._rank`의 `burst_band`는 02단계 `entities`가 이름을 댄 프로세스 앵커에 의존하므로, 파일명을 언급하지 않는 짧은 질문에서는 `incident_anchors`가 비어 사실상 꺼진 상태입니다.
 - `attention.burst_anchor`를 그대로 연결하면 노드별 편차(`KIOSK ±1시간 7,451건` vs `POS 99건`)와 정렬 우선순위(신호/비신호보다 앞) 때문에 키오스크에서 비신호가 신호를 통째로 밀어낼 수 있어 열지 않았습니다.
 
-### 3-3. Sysmon 프로세스 종료(EID 5) 플래그의 프롬프트 점유
-- 실행 수명(duration) 측정을 위해 로드된 Sysmon EID 5 이벤트 전건에 `process_lifecycle_closed` 플래그가 부여되어, 정상 종료 이벤트가 프롬프트 토큰을 일부 소모합니다.
+### 3-3. Sysmon 프로세스 종료(EID 5) 맥락 유지와 프롬프트 점유 절감
+- `process_lifecycle_closed`는 `NON_SIGNAL_FLAGS`에 추가해 0순위 의심 신호 경쟁과 `AnchorIndex` 오염에서 제외했습니다([limitations-log.md](limitations-log.md) 참조).
+- `incident_context.enrich`는 배분보다 먼저 EID 5 전건을 읽으므로 프로세스 수명(duration) 계산은 그대로 유지되며, 의심 앵커 주변의 시간창 맥락(1순위)으로는 여전히 들어올 수 있습니다.
 
 ### 3-4. 단일 타임존(KST/UTC+9) 가정
 - 표준시 표기가 없는 한국어 입력 시각을 KST로 가정해 UTC로 변환합니다. 다국적 엔드포인트나 복수 타임존 혼재 케이스는 사전 정규화가 필요합니다.
@@ -166,9 +167,9 @@
 ### 3-8. 매핑의 `priority`·`severity`는 사람이 채운다
 - 자동 규칙이나 모델 출력에서 유도되지 않는 도메인 판단값이므로 분석가가 직접 작성·검토해야 합니다. 자동 대조 도구가 없어 실물 아티팩트 확인이 필요합니다.
 
-### 3-9. `temperature 0`에서의 재시도 반복 (02·05 Map 보완 완료)
-- `normalize()`와 `_select_chunk()`는 기본값이 `temperature == 0.0`일 때만 재시도 회차에서 온도를 점진적으로 올립니다(`0.0 → 0.3 → 0.5`, 종료 시 원복, [limitations-log.md](limitations-log.md) 참조).
-- 사용자가 0보다 큰 온도를 명시하면 그 값을 그대로 존중하며, 05단계 레거시 `interpret()`·`connect` 경로에는 아직 미적용 상태입니다.
+### 3-9. `temperature 0`에서의 재시도 반복 (전체 재시도 경로 적용 완료)
+- `normalize()`, `_select_chunk()`, `_connect()`, `interpret()` 모두 기본값이 `temperature == 0.0`일 때만 재시도 회차에서 온도를 점진적으로 올립니다(`0.0 → 0.3 → 0.5`, 종료 시 원복, [limitations-log.md](limitations-log.md) 참조).
+- 사용자가 0보다 큰 온도를 명시하면 그 값을 그대로 존중합니다.
 
 ---
 
