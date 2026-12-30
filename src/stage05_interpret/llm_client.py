@@ -582,6 +582,37 @@ def critic_schema(story: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+MAX_STORY_REQUIRED_REFS = 8
+_STORY_SEVERITY_RANK = {"high": 0, "medium": 1, "low": 2, "info": 3}
+
+
+def required_story_refs(
+    picked: list[dict[str, Any]],
+    *,
+    max_refs: int = MAX_STORY_REQUIRED_REFS,
+) -> list[str]:
+    """``incident_story`` 가 반드시 인용해야 할 상위 ``must_review`` ref 목록.
+
+    2차 루프백 등으로 ``must_review`` 가 12건 이상으로 불어나면, 모든 ref 에
+    ``allOf``/``contains`` 를 걸었을 때 ``sentences.maxItems=12`` 와 충돌하거나
+    로컬 LLM 이 복합 제약을 3회 연속 실패해 서사 전체가 스킵된다
+    (``limitations.md`` 3-1). 심각도(high→info) 우선순위로 최대 ``max_refs`` 건만
+    필수로 묶고, 나머지 ref 도 자유롭게 인용 가능하게 열어 둔다.
+    """
+    best_rank: dict[str, int] = {}
+    for item in picked:
+        ref = item.get("ref")
+        if not ref or not item.get("attention_signals"):
+            continue
+        key = str(ref)
+        rank = _STORY_SEVERITY_RANK.get(str(item.get("severity") or ""), 4)
+        if key not in best_rank or rank < best_rank[key]:
+            best_rank[key] = rank
+
+    ordered = sorted(best_rank, key=lambda ref: (best_rank[ref], ref))
+    return sorted(ordered[: max(0, max_refs)])
+
+
 def connection_schema(
     scenario: dict[str, Any],
     picked: list[dict[str, Any]],
@@ -643,10 +674,7 @@ def connection_schema(
         },
         "required": ["id", "text", "kind", "refs"], "additionalProperties": False,
     }
-    must_review_refs = sorted({
-        str(item.get("ref")) for item in picked
-        if item.get("ref") and item.get("attention_signals")
-    })
+    must_review_refs = required_story_refs(picked)
     sentences_schema: dict[str, Any] = {
         "type": "array", "maxItems": 12, "items": sentence,
     }
@@ -1287,12 +1315,10 @@ class InterpretClient:
                 ref for sentence in sentences if isinstance(sentence, dict)
                 for ref in (sentence.get("refs") or [])
             }
-            missing_review = sorted({
-                str(item.get("ref"))
-                for item in picked
-                if item.get("ref") and item.get("attention_signals")
-                and str(item.get("ref")) not in cited
-            })
+            missing_review = [
+                ref for ref in required_story_refs(picked)
+                if ref not in cited
+            ]
             # 못 채우면 기각하고 재시도한다. **파이썬이 대신 쓰지 않는다** —
             # 서사를 만드는 것이 sLLM 의 일이고, 대신 써 주면 그 문장이
             # Critic 심사와 story_review 를 거쳐 모델 판단으로 보이게 된다.

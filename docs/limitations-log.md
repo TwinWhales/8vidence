@@ -1,5 +1,27 @@
 # limitations-log.md — 해결된 것의 기록
 
+## 2026-12-30 — `incident_story` 과밀 스킵 완화 · EID 5 신호 제외 · 재시도 온도 전 경로 확대 (**해결됨**)
+
+`limitations.md` `3-1` ①, `3-3`, `3-9`의 우선순위 항목 세 건을 반영했다.
+
+### 1. `incident_story` 필수 인용 상한 (`3-1` ①)
+- `llm_client.required_story_refs()`를 추가해 심각도(`high→medium→low→info`) 순으로
+  최대 `MAX_STORY_REQUIRED_REFS = 8`건만 `allOf`/`contains` 필수 인용으로 묶고,
+  `connection_schema()`와 `propose_connections()`가 같은 함수를 공유하도록 통일했다.
+- `must_review`가 12건 이상으로 불어나는 루프백 2차에서도 `sentences.maxItems=12`와
+  충돌해 서사 전체가 스킵되는 문제를 막는다. 나머지 ref도 `enum`에 남아 인용 가능하다.
+
+### 2. `process_lifecycle_closed` 신호 제외 (`3-3`)
+- `record_filter.NON_SIGNAL_FLAGS`에 `process_lifecycle_closed`(Sysmon EID 5)를 추가했다.
+- `incident_context.enrich`는 배분 전에 EID 5를 모두 읽으므로 수명 계산은 그대로 유지되고,
+  정상 종료 이벤트가 0순위 신호 자리와 `AnchorIndex`를 오염시키던 현상을 제거했다.
+
+### 3. 재시도 온도 점진 상향 전 경로 확대 (`3-9`)
+- `interpret._retry_temperature()` 헬퍼를 추출해 `_select_chunk()`뿐 아니라
+  `_connect()`와 `interpret()`에도 동일하게 적용(`0.0 → 0.3 → 0.5`, 종료 시 원복).
+
+---
+
 ## 2026-12-29 — `must_review` 출력 예산 분할 · `spawned` oneOf 제약 · 재시도 온도 점진 상향 (**해결됨**)
 
 `limitations.md` `3-2`, `3-2-1`, `3-9`의 즉시 조치 가능 항목 세 건을 반영했다.
